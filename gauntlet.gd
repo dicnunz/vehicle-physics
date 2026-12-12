@@ -19,6 +19,13 @@ var capture_index: int=0
 var finished: bool=false
 var wall_tick: int=0
 
+func _fail(message: String) -> void:
+	finished=true
+	set_process(false)
+	set_physics_process(false)
+	push_error("GAUNTLET_ERROR " + message)
+	get_tree().quit(1)
+
 func _ready() -> void:
 	for arg: String in OS.get_cmdline_user_args():
 		if arg.begins_with("--gauntlet="):
@@ -32,7 +39,6 @@ func _ready() -> void:
 		return
 	if output=="":
 		output=OS.get_user_data_dir().path_join("gauntlet")
-	DirAccess.make_dir_recursive_absolute(output)
 	match scenario:
 		"straight","brake","reverse","steer","handbrake":
 			game.vehicle.reset_car(Vector3(-100,0.15,85))
@@ -61,6 +67,14 @@ func _ready() -> void:
 		"performance":
 			game.vehicle.reset_car(Vector3(-100,0.15,85))
 			duration=30
+		_:
+			_fail("Unknown scenario: " + scenario)
+			return
+	var error := DirAccess.make_dir_recursive_absolute(output)
+	# Godot can return OK for a path occupied by a regular file.
+	if error != OK or not DirAccess.dir_exists_absolute(output):
+		_fail("Cannot create output directory " + output)
+		return
 	game.camera_snap=true
 	print("GAUNTLET_START ",scenario)
 
@@ -150,9 +164,14 @@ func _capture(index: int) -> void:
 	await RenderingServer.frame_post_draw
 	var path: String=output.path_join("%s-%02d.png"%[scenario,index])
 	var screenshot: Image=get_viewport().get_texture().get_image()
-	if screenshot and not screenshot.is_empty():
-		screenshot.save_png(path)
-		captures.append(path)
+	if not screenshot or screenshot.is_empty():
+		_fail("No image available for " + path)
+		return
+	var error := screenshot.save_png(path)
+	if error != OK:
+		_fail("Cannot save %s: %s" % [path, error_string(error)])
+		return
+	captures.append(path)
 
 func _finish() -> void:
 	var ordered: Array[float]=frames.duplicate()
@@ -164,9 +183,18 @@ func _finish() -> void:
 		avg+=ms
 	avg/=maxi(frames.size(),1)
 	var result: Dictionary={"scenario":scenario,"duration_simulation_seconds":elapsed,"headless":DisplayServer.get_name()=="headless","peak_speed_kph":peak_speed,"max_height":max_height,"minimum_up_dot":min_up,"minimum_grounded":min_grounded,"airborne_observed":seen_airborne,"final":game.vehicle.telemetry(),"maximum_mesh_displacement":game.vehicle.deformer.maximum_displacement,"broken_beams":game.vehicle.deformer.broken_beams,"frame_count":frames.size(),"mean_frame_ms":avg,"p95_frame_ms":p95,"p99_frame_ms":p99,"wall_clock_fps":1000.0/maxf(avg,0.001),"captures":captures,"samples":samples}
-	var file: FileAccess=FileAccess.open(output.path_join(scenario+".json"),FileAccess.WRITE)
-	file.store_string(JSON.stringify(result,"\t"))
+	var path := output.path_join(scenario + ".json")
+	var file := FileAccess.open(path, FileAccess.WRITE)
+	if not file:
+		_fail("Cannot open %s: %s" % [path, error_string(FileAccess.get_open_error())])
+		return
+	var stored := file.store_string(JSON.stringify(result, "\t"))
+	file.flush()
+	var error := file.get_error()
 	file.close()
+	if not stored or error != OK:
+		_fail("Cannot write " + path)
+		return
 	result.erase("samples")
 	print("GAUNTLET_RESULT ",JSON.stringify(result))
 	get_tree().quit()

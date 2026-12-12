@@ -129,6 +129,30 @@ def system_dependencies(binary: Path, log: Path) -> list[str]:
     return dependencies
 
 
+def prepare_destination(project: Path, destination: Path, credits: str, *, write_credits: bool) -> Path:
+    """Validate both outputs before building and again just before replacing the app."""
+    if destination.suffix != ".app" or destination == project or (project in destination.parents and WORK not in destination.parents):
+        raise ValueError("Destination must be an .app outside the source project")
+    if destination.is_symlink():
+        raise ValueError(f"Refusing to replace a linked app: {destination}")
+    if destination.exists():
+        info_path = destination / "Contents" / "Info.plist"
+        if not info_path.is_file() or plistlib.loads(info_path.read_bytes()).get("CFBundleIdentifier") != BUNDLE_ID:
+            raise ValueError("Refusing to replace an unrelated app bundle")
+
+    path = destination.parent / "CREDITS.md"
+    data = credits.encode("utf-8")
+    if os.path.lexists(path):
+        if path.is_symlink() or not path.is_file() or path.read_bytes() != data:
+            raise ValueError(f"Refusing to overwrite {path}. Choose a separate destination folder.")
+    elif write_credits:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # Exclusive creation also protects a file appearing after the last check.
+        with path.open("xb") as handle:
+            handle.write(data)
+    return path
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project", type=Path, default=ROOT)
@@ -143,25 +167,20 @@ def main() -> None:
     parser.add_argument("--smoke-test", action="store_true", help="Launch the bundled PCK headlessly from an empty independent directory")
     parser.add_argument("--keep-snapshot", action="store_true")
     args = parser.parse_args()
-    project, destination, godot, qa, asset_manifest = (
-        path.expanduser().resolve() for path in (args.project, args.dest, args.godot, args.qa_dir, args.asset_manifest)
+    project, godot, qa, asset_manifest = (
+        path.expanduser().resolve() for path in (args.project, args.godot, args.qa_dir, args.asset_manifest)
     )
+    # Resolve parent directories while keeping an app symlink visible to the check.
+    requested = args.dest.expanduser()
+    destination = requested.parent.resolve() / requested.name
     credits, asset_sources = credits_from_manifest(asset_manifest)
+    credit_path = prepare_destination(project, destination, credits, write_credits=args.credits_only)
     if args.credits_only:
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        credit_path = destination.parent / "CREDITS.md"
-        credit_path.write_text(credits)
         print(credit_path)
         return
-    if destination.suffix != ".app" or destination == project or (project in destination.parents and WORK not in destination.parents):
-        raise ValueError("Destination must be an .app outside the source project")
     for required in [project / "project.godot", project / "export_presets.cfg", godot]:
         if not required.is_file():
             raise ValueError(f"Missing required build input: {required}")
-    if destination.exists():
-        info_path = destination / "Contents" / "Info.plist"
-        if not info_path.is_file() or plistlib.loads(info_path.read_bytes()).get("CFBundleIdentifier") != BUNDLE_ID:
-            raise ValueError("Refusing to replace an unrelated app bundle")
     if args.icon and (not args.icon.is_file() or args.icon.suffix.lower() != ".icns"):
         raise ValueError("--icon must point to an existing .icns file")
     qa.mkdir(parents=True, exist_ok=True)
@@ -272,7 +291,7 @@ def main() -> None:
         run(["/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", app], qa / "app-sign.log")
         run(["/usr/bin/codesign", "--verify", "--deep", "--strict", "--verbose=2", app], qa / "codesign-verify.log")
         run(["/usr/bin/plutil", "-lint", app / "Contents" / "Info.plist"], qa / "plist-verify.log")
-        destination.parent.mkdir(parents=True, exist_ok=True)
+        prepare_destination(project, destination, credits, write_credits=True)
         previous = build / "previous.app"
         if destination.exists():
             shutil.move(str(destination), str(previous))
@@ -282,7 +301,6 @@ def main() -> None:
             if previous.exists():
                 shutil.move(str(previous), str(destination))
             raise
-        (destination.parent / "CREDITS.md").write_text(credits)
         manifest["app_path"] = str(destination)
         manifest["app_bytes"] = sum(path.stat().st_size for path in destination.rglob("*") if path.is_file())
         manifest["runtime_sha256_signed"] = digest(destination / "Contents" / "MacOS" / EXECUTABLE)

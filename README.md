@@ -39,13 +39,13 @@ The vehicle model is a compact game-physics approximation. Its deformation cage 
 
 ## Scripted scenarios
 
-After importing the project, run a crash scenario:
+After importing the project, run the crash scenario from the project root.
 
 ```sh
-godot --headless --path . -- --gauntlet=crash --qa-output=./qa-output
+godot --headless --path . -- --gauntlet=crash --qa-output="$PWD/qa-output"
 ```
 
-`gauntlet.gd` writes `crash.json` with sampled vehicle telemetry, damage, mesh displacement, and timing, then exits. Other scenarios include `straight`, `brake`, `steer`, `jump`, `rollover`, `cockpit`, and `performance`. Run without `--headless` to capture rendered frames. These are reproducible scenario runners; their output does not by itself establish physical accuracy.
+`gauntlet.gd` writes `crash.json` with sampled vehicle telemetry, damage, mesh displacement, and timing, then exits. Other scenarios include `straight`, `brake`, `steer`, `jump`, `rollover`, `cockpit`, and `performance`. Run without `--headless` to capture rendered frames. An unknown scenario or a failed output write exits with a nonzero status. Run `python3 qa/test_gauntlet.py` to check the headless export and error paths.
 
 ## License
 
